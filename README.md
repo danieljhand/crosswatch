@@ -9,6 +9,14 @@ built for daily review, not real-time trading.
 
 > This is an analysis/decision-support tool, **not financial advice**.
 
+## Licence & data
+
+Code: [MIT](LICENSE) © 2026 Daniel J Hand.
+
+Market data is fetched from [Yahoo Finance](https://finance.yahoo.com/) via
+[yfinance](https://github.com/ranaroussi/yfinance) and is subject to Yahoo's
+terms of service; this project does not grant any rights over that data.
+
 ## Features
 
 - **Track what you care about** — 19 curated instruments out of the box
