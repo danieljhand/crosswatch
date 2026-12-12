@@ -1,0 +1,9 @@
+# Runtime dependencies
+textual>=8.0
+yfinance>=1.8
+
+# Notes:
+# - The app refuses to show dummy data: if yfinance is missing or a fetch
+#   fails, panels show an explicit "DATA UNAVAILABLE" state.
+# - Set CROSSWATCH_MOCK=1 to run offline with clearly-labelled DEMO data
+#   (development/tests only).
