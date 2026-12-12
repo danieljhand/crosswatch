@@ -1,6 +1,6 @@
 # Runtime dependencies
-textual>=8.0
-yfinance>=1.8
+textual==8.2.8
+yfinance==1.8.0
 
 # Notes:
 # - The app refuses to show dummy data: if yfinance is missing or a fetch

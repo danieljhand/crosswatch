@@ -90,6 +90,15 @@ class Panel(Static):
                     f"  [red bold]DATA UNAVAILABLE[/red bold]\n"
                     f"  [dim]{reason}[/dim]\n"
                     f"  [dim]No dummy values are shown for this ticker.[/dim]")
+        try:
+            return self._render_with_data(bars)
+        except Exception as exc:  # defensive: never crash the TUI on bad data
+            log.error("%s: panel render failed: %s", self.ticker, exc)
+            return (f"[bold]{self.inst}[/bold]\n"
+                    f"  [red bold]RENDER ERROR[/red bold]\n"
+                    f"  [dim]{exc}[/dim]")
+
+    def _render_with_data(self, bars: list[Bar]) -> str:
         view = slice_bars_for_range(bars, self.time_range)
         closes = [b.close for b in view]
         price = closes[-1]
@@ -181,7 +190,7 @@ class SelectionScreen(Screen):
         yield Label(
             "[bold]Edit tracked instruments  "
             "(type to search · Enter = Yahoo-wide search · ↑↓ move · "
-            "space toggle · esc done)[/bold]"
+            "space toggle · esc done)[/bold]", id="sel-header"
         )
         yield Input(placeholder="Search ticker, name or category…  (Enter: "
                     "search all of Yahoo Finance)", id="search")
@@ -228,6 +237,11 @@ class SelectionScreen(Screen):
         if sel.highlighted is None and first_enabled is not None:
             sel.highlighted = first_enabled
         try:
+            header = self.query_one("#sel-header", Label)
+            header.update(
+                f"[bold]Edit tracked instruments[/bold]  ·  "
+                f"[dim]{len(self.selected)} selected[/dim]  "
+                f"(type to search · Enter = Yahoo search · esc done)")
             self.query_one("#yahoo-status", Label).update(
                 f"[dim]{self._yahoo_status}[/dim]" if self._yahoo_status else "")
         except Exception:
@@ -244,6 +258,10 @@ class SelectionScreen(Screen):
 
     def _apply_yahoo_results(self, query: str, results: list[SearchResult],
                              err: str | None) -> None:
+        # the screen may have been closed while the worker ran — drop stale
+        # callbacks instead of touching a removed widget tree
+        if not isinstance(self.app.current_screen, SelectionScreen):
+            return
         if self._query != query:      # user typed on; stale response
             return
         self._yahoo_results = results
@@ -308,7 +326,7 @@ class SelectionScreen(Screen):
         cfg["selected_tickers"] = self.selected
         cfg["custom_names"] = self._remember_custom_names(added)
         self.app.config = cfg
-        save_config(cfg)
+        # persistence happens once in _sync_selection — no double write here
         self.app._sync_selection(self.selected)
 
     def _remember_custom_names(self, added: list[str]) -> dict[str, str]:
@@ -471,7 +489,7 @@ class CrosswatchApp(App):
                     self._cache[ticker] = self.storage.load_bars(ticker)
                     log.debug("%s: loaded %d bars from cache",
                               ticker, len(self._cache[ticker]))
-            except (RuntimeError, sqlite3.Error, OSError) as exc:
+            except (RuntimeError, sqlite3.Error, OSError, ValueError, TypeError) as exc:
                 # never fall back to dummy values: record the error so the
                 # panel can show an explicit "data unavailable" state.
                 log.error("%s: load failed: %s", ticker, exc)
@@ -480,6 +498,10 @@ class CrosswatchApp(App):
 
     def _fetch(self, ticker: str) -> list[Bar]:
         bars = self.source.get_daily_close(ticker)
+        if not bars:
+            # never mark an empty fetch as "done today" — the panel should
+            # report a problem and retry tomorrow, not sit unavailable
+            raise RuntimeError(f"no data returned for {ticker}")
         self.storage.store_bars(ticker, bars)
         self.storage.mark_fetched(ticker)
         self._cache[ticker] = bars
@@ -497,7 +519,7 @@ class CrosswatchApp(App):
                     self._errors.pop(ticker, None)
                     updated += 1
                     log.info("%s: refreshed (%d bars)", ticker, len(bars))
-                except (RuntimeError, sqlite3.Error, OSError) as exc:
+                except (RuntimeError, sqlite3.Error, OSError, ValueError, TypeError) as exc:
                     log.error("%s: refresh failed: %s", ticker, exc)
                     self._errors[ticker] = str(exc)
                     # keep any previously cached real data; never inject dummies
@@ -522,9 +544,14 @@ class CrosswatchApp(App):
 
     def _sync_selection(self, selected: list[str]) -> None:
         """After the selection screen changes, fetch any newly-added tickers."""
+        # compare against the app's *prior* selection: the screen already
+        # mutated self.config before calling us, so config can't be the basis.
+        # This also dedups Textual firing the handler twice per space-press.
+        changed = selected != self.selected
         self.selected = selected
         self.config["selected_tickers"] = selected
-        save_config(self.config)
+        if changed:
+            save_config(self.config)
         for ticker in selected:
             try:
                 if not self.storage.has_bars(ticker):
@@ -533,7 +560,7 @@ class CrosswatchApp(App):
                     log.info("%s: newly selected, fetched %d bars", ticker, len(bars))
                 elif not self._cache.get(ticker):
                     self._cache[ticker] = self.storage.load_bars(ticker)
-            except (RuntimeError, sqlite3.Error, OSError) as exc:
+            except (RuntimeError, sqlite3.Error, OSError, ValueError, TypeError) as exc:
                 log.error("%s: fetch for selection failed: %s", ticker, exc)
                 self._errors[ticker] = str(exc)
                 self._cache[ticker] = []
@@ -640,9 +667,9 @@ class CrosswatchApp(App):
         nxt = TIME_RANGES[(TIME_RANGES.index(cur) + 1) % len(TIME_RANGES)] \
             if cur in TIME_RANGES else "1Y"
         panel.set_range(nxt)
+        # range is per-ticker only — it must NOT rewrite the global config
+        # default (that would silently change future new panels too)
         self._ticker_ranges[panel.ticker] = nxt
-        self.config["time_range"] = nxt
-        save_config(self.config)
         self.status = f"{panel.ticker} range → {nxt}"
         panel.refresh()
         self.refresh_status()

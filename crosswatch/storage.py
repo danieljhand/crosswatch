@@ -49,7 +49,9 @@ def load_config() -> dict:
     if not isinstance(selected, list):
         cfg["selected_tickers"] = []
     cfg.setdefault("time_range", "1Y")
-    cfg.setdefault("custom_names", {})
+    custom = cfg.get("custom_names")
+    if not isinstance(custom, dict):
+        cfg["custom_names"] = {}
     return cfg
 
 
@@ -100,7 +102,12 @@ CREATE TABLE IF NOT EXISTS meta(
 
 class Storage:
     def __init__(self, path: Path = DB_PATH) -> None:
-        ensure_dir()
+        # create the parent of THIS path (not just the global APP_DIR) so a
+        # custom location works even if its directory does not yet exist
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
         self.path = path
         self.conn = sqlite3.connect(path)
         self.conn.executescript(SCHEMA)
@@ -119,7 +126,15 @@ class Storage:
     def load_bars(self, ticker: str, last_n: int | None = None) -> list[Bar]:
         sql = "SELECT date, close FROM bars WHERE ticker=? ORDER BY date"
         rows = self.conn.execute(sql, (ticker,)).fetchall()
-        bars = [Bar(date=date.fromisoformat(r[0]), close=r[1]) for r in rows]
+        bars: list[Bar] = []
+        bad = 0
+        for r in rows:
+            try:
+                bars.append(Bar(date=date.fromisoformat(r[0]), close=float(r[1])))
+            except (ValueError, TypeError):
+                bad += 1
+        if bad:
+            log.warning("%s: skipped %d corrupt bar row(s)", ticker, bad)
         if last_n is not None:
             bars = bars[-last_n:]
         return bars
@@ -135,7 +150,11 @@ class Storage:
         ).fetchone()
         if row is None:
             return None
-        return date.fromisoformat(row[0])
+        try:
+            return date.fromisoformat(row[0])
+        except (ValueError, TypeError):
+            log.warning("corrupt last-fetched meta for %s: %r", ticker, row[0])
+            return None
 
     def mark_fetched(self, ticker: str, day: date | None = None) -> None:
         day = day or date.today()
